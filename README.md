@@ -8,6 +8,6 @@ pip install -r dashboard/requirements.txt
 streamlit run dashboard/app.py --server.address localhost
 ```
 
-- Python 3.11
+- Python 3.14
 - 이 레포의 파일은 다른 레포에서 자동으로 복사됩니다. 여기서 직접 고친 내용은 다음 반영 때 사라집니다.
 - 키·시트 ID·실제 데이터는 이 레포에 두지 않습니다.

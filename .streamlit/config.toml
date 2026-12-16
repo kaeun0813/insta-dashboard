@@ -1,0 +1,22 @@
+# 대시보드(dashboard/app.py) 화면 설정.
+# 색은 네이비 + 앰버(A안). dashboard/theme.py의 PALETTE와 같아야 한다(테스트가 확인).
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#2B4C7E"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F2F5F9"
+textColor = "#17212F"
+borderColor = "#DDE3EC"
+orangeColor = "#FDA80A"
+orangeTextColor = "#8A5300"
+font = "IBM Plex Sans KR:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap, sans-serif"
+baseRadius = "12px"
+metricValueFontSize = "1.75rem"
+
+[theme.sidebar]
+backgroundColor = "#F2F5F9"
+secondaryBackgroundColor = "#FFFFFF"
+borderColor = "#DDE3EC"

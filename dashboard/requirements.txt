@@ -1,5 +1,6 @@
 # Streamlit Community Cloud가 이 파일로 설치한다 (앱 파일과 같은 폴더).
-streamlit==1.68.0
+streamlit[auth]==1.68.0
+Authlib==1.9.11
 gspread==6.2.1
 google-auth==2.56.3
 python-dotenv==1.2.2

@@ -1,7 +1,7 @@
 # 인스타 성과 대시보드
 
 인스타그램 게시물·계정 성과를 Google Sheets에서 읽어 보여 주는 Streamlit 대시보드입니다.
-시트 연결 정보가 없으면 지어낸 예시 데이터로 뜹니다.
+시트 연결 정보가 없으면 지어낸 예시 데이터로 뜹니다. 연결하면 구글로 로그인한 허용된 계정만 볼 수 있습니다.
 
 ```bash
 pip install -r dashboard/requirements.txt

@@ -1,7 +1,8 @@
 """인스타 성과 대시보드 (Streamlit).
 
-실행: streamlit run dashboard/app.py
-시트 연결 정보(Streamlit secrets 또는 .env)가 없으면 예시 데이터로 뜬다.
+실행: streamlit run dashboard/app.py --server.address localhost
+시트 연결 정보(Streamlit secrets 또는 .env)가 없으면 예시 데이터로 뜬다. 연결 정보가 있으면
+구글 로그인과 허용 목록을 통과해야 보인다(dashboard/auth.py).
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
+from dashboard import auth, sample_data, views  # noqa: E402
 from dashboard import data as D  # noqa: E402
-from dashboard import sample_data, views  # noqa: E402
 
 st.set_page_config(
     page_title="인스타 성과 대시보드", page_icon=":material/insights:", layout="wide"
@@ -26,14 +27,12 @@ st.set_page_config(
 load_dotenv()
 
 
-def _secrets() -> dict | None:
-    """secrets.toml이 없으면 None. 없을 때 st.secrets를 읽으면 예외가 난다."""
+def _secrets() -> dict:
+    """secrets.toml이 없으면 빈 dict. 없을 때 st.secrets를 읽으면 예외가 난다."""
     try:
-        if "gcp_service_account" in st.secrets:
-            return {key: st.secrets[key] for key in st.secrets}
+        return {key: st.secrets[key] for key in st.secrets}
     except Exception:
-        return None
-    return None
+        return {}
 
 
 @st.cache_data(ttl=600, show_spinner="시트를 불러오는 중이에요")
@@ -45,7 +44,10 @@ def load_rows(key: str, _conn: D.Connection | None) -> dict[str, list[dict]]:
 
 
 today = datetime.now(ZoneInfo("Asia/Seoul")).date()
-conn = D.find_connection(_secrets())
+secrets = _secrets()
+conn = D.find_connection(secrets)
+# 시트를 읽기 전에 확인한다. 통과하지 못하면 여기서 멈춰 아래는 실행되지 않는다.
+viewer = auth.require_access(secrets, has_data=conn is not None)
 try:
     rows = load_rows(conn.sheet_id if conn else f"sample-{today}", conn)
 except Exception as error:  # 연결 정보 내용은 화면에 내보내지 않는다
@@ -123,6 +125,10 @@ with st.sidebar:
     if st.button("새로 불러오기", icon=":material/refresh:", width="stretch"):
         load_rows.clear()
         st.rerun()
+    if viewer:
+        st.divider()
+        st.caption(f"`{viewer}`")
+        st.button("로그아웃", icon=":material/logout:", width="stretch", on_click=st.logout)
 
 ctx.posts = D.filter_posts(
     posts_all,

@@ -7,19 +7,75 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
-from dashboard import auth, detail, home, sample_data, views  # noqa: E402
-from dashboard import data as D  # noqa: E402
-from dashboard import ranking as R  # noqa: E402
+# 함께 배포되는 우리 코드. dashboard.data가 src.tag_options를 가져오므로 src도 본다.
+OWN_PACKAGES = ("dashboard", "src")
+
+
+def _source_digest() -> str:
+    """우리 패키지 .py 파일들의 내용 지문."""
+    digest = hashlib.sha256()
+    for package in OWN_PACKAGES:
+        for path in sorted((ROOT / package).glob("*.py")):
+            digest.update(f"{package}/{path.name}".encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _own_module_names() -> list[str]:
+    return [name for name in list(sys.modules) if name.partition(".")[0] in OWN_PACKAGES]
+
+
+def _forget_stale_modules(digest: str) -> None:
+    """코드가 바뀌었는데 메모리에 남은 예전 모듈을 지운다.
+
+    Streamlit은 앱을 열어 둔 사람이 있을 때 파일이 바뀌어야 예전 모듈을 지운다. 아무도
+    열어 두지 않은 사이 배포되면 이 파일(app.py)만 새로 읽고 나머지는 예전 모듈을 그대로
+    써서, 새로 더한 함수를 찾지 못한다(AttributeError). 이 파일은 매번 새로 읽히므로 여기서
+    지문을 비교한다. 수정 시각은 파일 시스템에 따라 믿을 수 없어 내용을 본다.
+    """
+    loaded = getattr(sys.modules.get("dashboard"), "_source_digest", None)
+    if loaded is None or loaded == digest:
+        return
+    for name in _own_module_names():
+        sys.modules.pop(name, None)  # 이미 없어졌어도 괜찮다
+
+
+@st.cache_resource(show_spinner=False)
+def _reload_lock() -> threading.Lock:
+    """모든 세션이 함께 쓰는 잠금. 이 파일의 변수는 실행마다 새로 생겨 나눠 쓸 수 없다."""
+    return threading.Lock()
+
+
+def _load_own_modules():
+    """지문 확인 → 예전 모듈 지우기 → 다시 불러오기 → 지문 남기기를 한 세션씩 한다.
+
+    두 세션이 함께 지우면 한쪽이 불러오는 중인 모듈을 다른 쪽이 지울 수 있다.
+    """
+    with _reload_lock():
+        digest = _source_digest()
+        _forget_stale_modules(digest)
+        import dashboard
+        from dashboard import auth, data, detail, home, ranking, sample_data, views
+
+        dashboard._source_digest = digest  # 지금 불러온 모듈이 어떤 내용인지 남긴다
+    return auth, data, detail, home, ranking, sample_data, views
+
+
+# ── 우리 모듈 불러오기 (이 줄 위는 테스트가 따로 실행해 쓴다) ──
+auth, D, detail, home, R, sample_data, views = _load_own_modules()
 
 st.set_page_config(
     page_title="인스타 성과 대시보드", page_icon=":material/insights:", layout="wide"

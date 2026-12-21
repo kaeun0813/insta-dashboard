@@ -14,7 +14,8 @@ orangeColor = "#FDA80A"
 orangeTextColor = "#8A5300"
 font = "IBM Plex Sans KR:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap, sans-serif"
 baseRadius = "12px"
-metricValueFontSize = "1.75rem"
+metricValueFontSize = "1.5rem"
+headingFontSizes = ["1.75rem", "1.5rem", "1.2rem", "1.1rem", "1rem", "1rem"]
 
 [theme.sidebar]
 backgroundColor = "#F2F5F9"

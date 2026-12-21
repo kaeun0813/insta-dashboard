@@ -1,153 +1,201 @@
-"""네 페이지 화면: 한눈에 보기 · 콘텐츠 분석 · 게시물 상세 · 태그 입력."""
+"""화면이 같이 쓰는 것과 콘텐츠 분석 · 태그 입력 페이지. 첫 화면은 home.py, 상세는 detail.py."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
 
 import pandas as pd
 import streamlit as st
 
 from dashboard import charts
 from dashboard import data as D
+from dashboard import ranking as R
+from dashboard.auth import AccessDenied
+from dashboard.theme import PALETTE
 
 NOT_YET = "새 수집 코드가 들어간 뒤부터 쌓이는 값이에요."
+# 상세 화면에서 저장하지 않은 분류 입력. {media_id: {"base": 처음 본 값, "values": 지금 입력}}
+DRAFTS = "tag_drafts"
+# 상세에서 '목록으로'를 누르면 보던 게시물 줄로 돌아간다.
+RETURN_TO = "return_to"
+# 수집할 때 본문 첫 줄을 30자에서 자른다. 잘린 이름에만 말줄임표를 붙인다.
+NAME_LIMIT = 29
+
+
+# 누를 수 있는 글자는 링크처럼, 목록은 줄을 나눠 보이게 한다. 게시물 줄은 이름 버튼의 누르는
+# 자리를 줄 전체로 넓혀(::after) 어디를 눌러도 상세가 열린다.
+STYLE = f"""
+<style>
+/* 한글이 낱말 가운데에서 끊기지 않게 한다 */
+p, li, h1, h3 {{ word-break: keep-all; overflow-wrap: break-word; }}
+button[kind="tertiary"] {{ color: {PALETTE.primary}; text-align: left; }}
+button[kind="tertiary"] p {{ text-decoration: underline; text-underline-offset: 3px; }}
+[class*="st-key-row_"] {{
+  position: relative; overflow: visible; padding: 10px 4px;
+  border-top: 1px solid {PALETTE.border};
+}}
+[class*="st-key-row_"]:hover {{ background: {PALETTE.surface}; }}
+[class*="st-key-row_"] [data-testid="stElementContainer"] {{ position: static; }}
+[class*="st-key-row_"] button {{ position: static; padding: 0; min-height: 0; }}
+[class*="st-key-row_"] button p {{ text-decoration: none; font-weight: 600; }}
+[class*="st-key-row_"] button::after {{
+  content: ""; position: absolute; inset: 0; z-index: 1;
+}}
+[class*="st-key-focus_"] {{
+  border-color: {PALETTE.primary}; box-shadow: 0 0 0 1px {PALETTE.primary};
+}}
+@media (max-width: 640px) {{
+  [class*="st-key-row_"] > div:last-child {{ width: 112px !important; flex-basis: 112px; }}
+  [class*="st-key-cards_"] [data-testid="stColumn"] {{
+    min-width: calc(50% - 1rem); flex: 1 1 calc(50% - 1rem);
+  }}
+}}
+</style>
+"""
 
 
 @dataclass
 class Context:
-    posts_all: pd.DataFrame
-    posts: pd.DataFrame  # 사이드바 필터를 적용한 게시물
+    posts: pd.DataFrame
     history: pd.DataFrame
     daily: pd.DataFrame
-    today: date
-    is_sample: bool
+    now: datetime  # KST 시각(tz 없음)
+    collected: pd.Timestamp | None  # 마지막 수집 시각(KST)
+    save: Callable[[dict], D.SaveResult] | None  # 예시 데이터면 None
+    reload: Callable[[], None]
+    records: dict[str, R.Record] = field(default_factory=dict)
+    pages: dict = field(default_factory=dict)
+
+    @property
+    def today(self) -> date:
+        return self.now.date()
 
 
-def _num(value, digits: int = 0, suffix: str = "") -> str:
+def num(value, digits: int = 0, suffix: str = "") -> str:
     if value is None or pd.isna(value):
         return "–"
     return f"{value:,.{digits}f}{suffix}"
 
 
-def _pct_delta(change: float | None) -> str | None:
-    return None if change is None else f"{change:+.0f}%"
+def pct_delta(change: float | None) -> str | None:
+    """반올림해서 0%면 보이지 않는다. '+0%'에 위쪽 화살표가 붙어 오른 것처럼 보였다."""
+    return None if change is None or round(change) == 0 else f"{change:+.0f}%"
 
 
-def _metric(column, label: str, value: str, **kwargs) -> None:
+def metric_card(column, label: str, value: str, **kwargs) -> None:
     with column:
         st.metric(label, value, border=True, **kwargs)
 
 
-# ── 1. 한눈에 보기 ─────────────────────────────────────────────────
+def plain(text: str) -> str:
+    """게시물 이름의 기호가 마크다운(굵게·링크·색)으로 바뀌지 않게 한다."""
+    return re.sub(r"([\\`*_{}\[\]()#+!|~$:<>-])", r"\\\1", str(text))
 
 
-def overview(ctx: Context) -> None:
-    st.title("한눈에 보기")
-    days = st.segmented_control(
-        "기간",
-        [7, 14, 30, 90],
-        default=30,
-        required=True,
-        format_func=lambda d: f"최근 {d}일",
-        key="overview_days",
-        label_visibility="collapsed",
-    )
-    kpi = D.account_kpis(ctx.daily, days, ctx.today)
-    current, _ = D.account_window(ctx.daily, days, ctx.today)
-    covered, covered_before = D.account_coverage(ctx.daily, days, ctx.today)
-    compare = f"이전 {days}일 대비 (하루 평균)"
+def short_name(post: pd.Series) -> str:
+    name = post["콘텐츠명"]
+    return f"{name}…" if len(name) >= NAME_LIMIT else name
 
-    cols = st.columns(5)
-    growth = kpi["팔로워 증가"]
-    _metric(
-        cols[0],
-        "팔로워",
-        _num(kpi["팔로워"].value),
-        delta=None if growth.value is None else f"{growth.value:+,.0f}명",
-        delta_description=f"{growth.since:%m/%d} 이후" if growth.since else f"최근 {days}일",
-        chart_data=current["followers_count"].dropna().tolist() or None,
-    )
-    for col, label, column, digits in (
-        (cols[1], "일평균 도달", "account_reach", 0),
-        (cols[2], "조회수", "account_views", 0),
-        (cols[3], "저장", "account_saves", 0),
-        (cols[4], "공유", "account_shares", 0),
-    ):
-        item = kpi[label]
-        _metric(
-            col,
-            label,
-            _num(item.value, digits),
-            delta=_pct_delta(item.change_pct),
-            delta_description=compare if item.change_pct is not None else None,
-            chart_data=current[column].dropna().tolist() or None,
-            chart_type="bar",
-            help=None if item.value is not None else NOT_YET,
-        )
-    note = (
-        "계정 전체 기준이에요. 도달·조회수 등은 API가 집계한 하루(미국 태평양 시간) 값을 "
-        "그날에 한 번씩만 더하거나 평균 냈어요. 가장 최근 2~3일은 아직 집계 전이라 비어 있어요."
-    )
-    if covered < days:
-        note += f" 이 기간 {days}일 중 수집된 날은 {covered}일이에요."
-    if not (D.comparable(covered, days) and D.comparable(covered_before, days)):
-        note += " 빠진 날이 많아 이전 기간과 비교하지 않았어요."
-    st.caption(note)
 
-    left, right = st.columns([3, 2], gap="large")
-    with left:
-        st.subheader("일별 조회수와 도달")
-        series = {"account_views": "조회수", "account_reach": "도달"}
-        if current[list(series)].notna().any().any():
-            st.altair_chart(charts.daily_lines(current, series), width="stretch")
-        else:
-            st.info("이 기간에 계정 기록이 없어요.")
-    with right:
-        st.subheader("팔로워 추이")
-        if current["followers_count"].notna().any():
-            st.altair_chart(charts.followers_line(current), width="stretch")
-        else:
-            st.info("이 기간에 팔로워 기록이 없어요.")
+def draft_ids() -> set[str]:
+    return set(st.session_state.get(DRAFTS, {}))
 
-    st.subheader(f"최근 {days}일에 올린 게시물")
-    recent = D.filter_posts(ctx.posts, D.PostFilter(days=days), ctx.today)
-    if recent.empty:
-        st.info("이 기간에 올린 게시물이 없어요. 사이드바 필터도 확인해 보세요.")
+
+def open_post(ctx: Context, media_id: str, basis: str = R.LATEST, focus: str | None = None) -> None:
+    """상세로 간다. 목록에서 보던 비교 시점과 지표를 그대로 가져간다."""
+    st.session_state["post_id"] = media_id
+    st.session_state["detail_basis"] = basis
+    st.session_state["detail_focus"] = focus
+    st.switch_page(ctx.pages["post"])
+
+
+def scroll_to_row(media_id: str) -> None:
+    """목록에서 그 게시물 줄이 보이게 내린다. Streamlit은 페이지를 옮기면 맨 위로 간다."""
+    if not media_id.isdigit():  # 스크립트에 넣는 값이라 숫자만 받는다
         return
-    _post_table(recent.sort_values("조회수", ascending=False))
+    st.html(
+        f"<script>document.querySelector('.st-key-row_{media_id}')"
+        "?.scrollIntoView({block: 'center'});</script>",
+        unsafe_allow_javascript=True,
+    )
 
 
-def _post_table(posts: pd.DataFrame) -> None:
-    table = posts.assign(게시날짜=posts["게시시각"].dt.strftime("%m/%d"))
-    columns = ["게시날짜", "형식", "콘텐츠명", "조회수", "도달", "저장", "공유", "저장률", "참여율"]
-    config = {
-        "게시날짜": st.column_config.TextColumn("게시일", width="small"),
-        "형식": st.column_config.TextColumn(width="small"),
-        "콘텐츠명": st.column_config.TextColumn(width="large"),
-        "저장률": st.column_config.NumberColumn(format="%.1f%%"),
-        "참여율": st.column_config.NumberColumn(format="%.1f%%"),
-    }
-    for column in ("조회수", "도달", "저장", "공유"):
-        config[column] = st.column_config.NumberColumn(format="localized")
-    if table["게시물URL"].str.len().gt(0).any():
-        columns.append("게시물URL")
-        config["게시물URL"] = st.column_config.LinkColumn("링크", display_text="열기")
-    st.dataframe(table[columns], hide_index=True, column_config=config, width="stretch")
+def save_message(result: D.SaveResult) -> tuple[str, str]:
+    """(종류, 문구). 종류는 success 또는 warning."""
+    parts = [f"{result.saved}칸을 시트에 저장했어요."]
+    if result.conflicts:
+        parts.append(
+            f"화면을 연 뒤 시트에서 바뀐 칸 {len(result.conflicts)}개는 덮어쓰지 않았어요."
+            " 새로 불러온 값을 확인해 주세요."
+        )
+    if result.missing:
+        parts.append(f"시트에서 찾지 못한 게시물 {len(result.missing)}개는 건너뛰었어요.")
+    kind = "warning" if result.conflicts or result.missing else "success"
+    return kind, " ".join(parts)
 
 
-# ── 2. 콘텐츠 분석 ─────────────────────────────────────────────────
+def save_error(error: Exception) -> str:
+    """저장 실패 문구. 연결 정보와 시트 내용은 넣지 않는다."""
+    if isinstance(error, AccessDenied):
+        return "지금 계정으로는 저장할 수 없어요. 로그인 상태를 확인해 주세요."
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status == 403:
+        return "이 서비스 계정에는 시트를 고칠 권한이 없어요. 시트 공유에서 편집자로 바꿔 주세요."
+    return f"저장하지 못했어요 ({type(error).__name__}). 잠시 뒤 다시 해 주세요."
+
+
+# ── 콘텐츠 분석 ─────────────────────────────────────────────────
+
+
+def _clear_content_filters() -> None:
+    st.session_state.update(period="전체", regions=[], foods=[], plans=[])
+
+
+def _content_posts(ctx: Context) -> pd.DataFrame:
+    """이 화면에만 쓰는 필터. 화면을 옮겨 다녀도 고른 값이 남는다."""
+    keep = {"persist_state": "session"}
+    with st.container(horizontal=True, gap="small"):
+        period = st.selectbox("게시일", list(D.PERIODS), key="period", width=160, **keep)
+        picked = [
+            tuple(
+                st.multiselect(
+                    label,
+                    D.tag_options(ctx.posts, column),
+                    placeholder="전체",
+                    key=key,
+                    width=160,
+                    **keep,
+                )
+            )
+            for label, column, key in (
+                ("지역", "지역", "regions"),
+                ("음식종류", "음식종류", "foods"),
+                ("기획유형", "콘텐츠기획유형", "plans"),
+            )
+        ]
+    posts = D.filter_posts(ctx.posts, D.PostFilter(D.PERIODS[period], *picked), ctx.today)
+    chosen = [plain(", ".join(values)) for values in picked if values]
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.caption(
+            " · ".join([f"게시일 {period}", *chosen, f"게시물 {len(posts)}개"]), width="content"
+        )
+        if chosen or period != "전체":
+            st.button("전체 해제", type="tertiary", on_click=_clear_content_filters)
+    return posts
 
 
 def content(ctx: Context) -> None:
     st.title("콘텐츠 분석")
-    if ctx.posts.empty:
+    filtered = _content_posts(ctx)
+    if filtered.empty:
         st.info("필터에 맞는 게시물이 없어요.")
         return
 
     st.subheader("릴스와 피드 평균")
-    summary = D.format_summary(ctx.posts)
+    summary = D.format_summary(filtered)
     for column in ("평균 조회수", "평균 도달"):
         summary[column] = summary[column].round().astype("Int64")
     st.dataframe(
@@ -167,7 +215,7 @@ def content(ctx: Context) -> None:
     fmt = st.segmented_control(
         "형식", [D.REELS, D.FEED, "전체"], default=D.REELS, required=True, key="content_fmt"
     )
-    posts = ctx.posts if fmt == "전체" else ctx.posts[ctx.posts["형식"] == fmt]
+    posts = filtered if fmt == "전체" else filtered[filtered["형식"] == fmt]
     if posts.empty:
         st.info(f"필터에 맞는 {fmt} 게시물이 없어요.")
         return
@@ -198,91 +246,7 @@ def content(ctx: Context) -> None:
     st.caption(f"괄호 안은 게시물 수예요. {D.SMALL_SAMPLE}개 미만인 그룹은 흐리게 표시했어요.")
 
 
-# ── 3. 게시물 상세 ─────────────────────────────────────────────────
-
-
-def post_detail(ctx: Context) -> None:
-    st.title("게시물 상세")
-    if ctx.posts.empty:
-        st.info("필터에 맞는 게시물이 없어요.")
-        return
-
-    posts = ctx.posts.set_index("media_id")
-    labels = {
-        media_id: f"{row['게시시각']:%Y-%m-%d} · {row['형식']} · {row['콘텐츠명']}"
-        for media_id, row in posts.iterrows()
-    }
-    media_id = st.selectbox(
-        "게시물", list(labels), format_func=labels.get, key="post_id", label_visibility="collapsed"
-    )
-    row = posts.loc[media_id]
-    fmt = row["형식"]
-
-    st.subheader(row["콘텐츠명"])
-    with st.container(horizontal=True, gap="small"):
-        st.badge(fmt, color="orange" if fmt == D.REELS else "primary")
-        st.badge(f"{row['게시시각']:%Y-%m-%d %H:%M} 게시", color="gray")
-        for column in ("지역", "음식종류", "콘텐츠기획유형", "협찬여부"):
-            st.badge(row[column], color="gray")
-
-    def versus(column: str):
-        change = D.compare_to_format(ctx.posts_all, fmt, column, row[column])
-        return _pct_delta(change)
-
-    # 카드 8개를 4개씩 두 줄로 둔다. 한 줄에 6개를 두면 창이 좁을 때 숫자가 '3…'으로 잘렸다.
-    if fmt == D.REELS:
-        extra = (
-            ("평균 시청시간", "평균시청시간(초)", 1, "초", "normal"),
-            ("스킵률", "스킵률(%)", 1, "%", "inverse"),
-        )
-    else:
-        extra = (
-            ("팔로우", "팔로우", 0, "", "normal"),
-            ("프로필 방문", "프로필방문", 0, "", "normal"),
-        )
-    cols = [*st.columns(4), *st.columns(4)]
-    for col, label, column, kind in (
-        (cols[0], "조회수", "조회수", "count"),
-        (cols[1], "도달", "도달", "count"),
-        (cols[2], "저장", "저장", "count"),
-        (cols[3], "공유", "공유", "count"),
-        (cols[4], "저장률", "저장률", "rate"),
-        (cols[5], "참여율", "참여율", "rate"),
-    ):
-        value = _num(row[column], 1, "%") if kind == "rate" else _num(row[column])
-        delta = versus(column)
-        _metric(
-            col,
-            label,
-            value,
-            delta=delta,
-            delta_description=f"{fmt} 중앙값 대비" if delta else None,
-        )
-
-    for col, (label, column, digits, suffix, color) in zip(cols[6:], extra, strict=True):
-        measured = not pd.isna(row[column])
-        delta = versus(column) if measured else None
-        _metric(
-            col,
-            label,
-            _num(row[column], digits, suffix),
-            delta=delta,
-            delta_color=color,
-            delta_description=f"{fmt} 중앙값 대비" if delta else None,
-            help=None if measured else NOT_YET + " 게시 후 30일 안의 게시물만 갱신돼요.",
-        )
-
-    st.subheader("게시 후 경과일별 조회수")
-    curve = D.growth_curve(ctx.history, media_id)
-    if len(curve) < 2:
-        st.info("기록이 2개 이상 쌓이면 그래프가 보여요.")
-    else:
-        st.altair_chart(charts.growth_line(curve, fmt), width="stretch")
-    if row["게시물URL"]:
-        st.link_button("인스타그램에서 보기", row["게시물URL"], icon=":material/open_in_new:")
-
-
-# ── 4. 태그 입력 ───────────────────────────────────────────────────
+# ── 태그 입력 ───────────────────────────────────────────────────
 
 TAG_EDITOR_KEY = "tag_editor"
 # 편집을 시작할 때 본 표. TAG_EDITOR_KEY로 시작해서 저장·취소 때 표 상태와 함께 지워진다.
@@ -306,25 +270,7 @@ def _reset_tag_editor() -> None:
     st.session_state[TAG_VERSION_KEY] = st.session_state.get(TAG_VERSION_KEY, 0) + 1
 
 
-def _save_message(result: D.SaveResult) -> tuple[str, str]:
-    """(종류, 문구). 종류는 success 또는 warning."""
-    parts = [f"{result.saved}칸을 시트에 저장했어요."]
-    if result.conflicts:
-        parts.append(
-            f"화면을 연 뒤 시트에서 바뀐 칸 {len(result.conflicts)}개는 덮어쓰지 않았어요."
-            " 새로 불러온 값을 확인해 주세요."
-        )
-    if result.missing:
-        parts.append(f"시트에서 찾지 못한 게시물 {len(result.missing)}개는 건너뛰었어요.")
-    kind = "warning" if result.conflicts or result.missing else "success"
-    return kind, " ".join(parts)
-
-
-def tag_editor(
-    ctx: Context,
-    save: Callable[[dict], D.SaveResult] | None,
-    reload: Callable[[], None],
-) -> None:
+def tag_editor(ctx: Context) -> None:
     st.title("태그 입력")
     st.caption(
         "여기서 고친 지역·음식종류·기획유형은 구글 시트 content_tags에 바로 저장돼요. "
@@ -334,10 +280,10 @@ def tag_editor(
     flash = st.session_state.pop(TAG_FLASH_KEY, None)
     if flash:
         getattr(st, flash[0])(flash[1])
-    if save is None:
+    if ctx.save is None:
         st.info("예시 데이터에서는 저장할 수 없어요. 시트에 연결하면 쓸 수 있어요.")
 
-    table = D.tag_table(ctx.posts_all)
+    table = D.tag_table(ctx.posts)
     blank = D.has_blank_tag(table)
     only_blank = st.toggle(
         f"빈 칸이 있는 게시물만 보기 ({int(blank.sum())}개)", value=bool(blank.any())
@@ -384,7 +330,7 @@ def tag_editor(
             f"시트에 저장 ({count}칸)",
             type="primary",
             icon=":material/save:",
-            disabled=save is None or not changes,
+            disabled=ctx.save is None or not changes,
         )
         st.button(
             "편집 취소",
@@ -400,17 +346,11 @@ def tag_editor(
         st.error(f"목록에 없는 값이 있어요: {', '.join(problems)}")
         return
     try:
-        result = save(changes)
+        result = ctx.save(changes)
     except Exception as error:  # 연결 정보·시트 내용은 화면에 내보내지 않는다
-        status = getattr(getattr(error, "response", None), "status_code", None)
-        if status == 403:
-            st.error(
-                "이 서비스 계정에는 시트를 고칠 권한이 없어요. 시트 공유에서 편집자로 바꿔 주세요."
-            )
-        else:
-            st.error(f"저장하지 못했어요 ({type(error).__name__}). 잠시 뒤 다시 해 주세요.")
+        st.error(save_error(error))
         return
-    st.session_state[TAG_FLASH_KEY] = _save_message(result)
+    st.session_state[TAG_FLASH_KEY] = save_message(result)
     _reset_tag_editor()
-    reload()
+    ctx.reload()
     st.rerun()

@@ -8,7 +8,8 @@ import altair as alt
 import pandas as pd
 
 from dashboard import theme
-from dashboard.data import FEED, REELS, break_long_gaps
+from dashboard.data import FEED, GROWTH_BASE_MAX_GAP_DAYS, REELS, break_long_gaps
+from dashboard.ranking import COMPARE_DAY, GROWTH_DAYS, Growth
 
 PALETTE = theme.PALETTE
 REELS_COLOR = PALETTE.reels
@@ -33,6 +34,13 @@ def date_axis(dates: pd.Series) -> alt.Axis:
     days = (dates.max() - dates.min()).days + 1 if len(dates) else 1
     step = max(1, math.ceil(days / 8))
     return alt.Axis(format="%m/%d", grid=False, tickCount={"interval": "day", "step": step})
+
+
+def month_axis(dates: pd.Series) -> alt.Axis:
+    """두 달이 넘으면 달마다 한 번만 '9월'처럼 적는다."""
+    if (dates.max() - dates.min()).days <= 62:
+        return date_axis(dates)
+    return alt.Axis(format="%-m월", grid=False, tickCount="month")
 
 
 def daily_lines(daily: pd.DataFrame, series: dict[str, str], height: int = 260) -> alt.Chart:
@@ -69,29 +77,6 @@ def daily_lines(daily: pd.DataFrame, series: dict[str, str], height: int = 260) 
                 alt.Tooltip("날짜:T", format="%m월 %d일"),
                 alt.Tooltip("지표:N"),
                 alt.Tooltip("값:Q", format=","),
-            ],
-        )
-        .properties(height=height)
-    )
-
-
-def followers_line(daily: pd.DataFrame, height: int = 260) -> alt.Chart:
-    data = break_long_gaps(daily[["날짜", "followers_count"]].dropna(subset=["followers_count"]))
-    return (
-        alt.Chart(data)
-        .mark_area(
-            color=PALETTE.primary,
-            opacity=0.08,
-            line={"color": PALETTE.primary, "strokeWidth": 2},
-            interpolate="monotone",
-            invalid="break-paths-show-domains",
-        )
-        .encode(
-            x=alt.X("날짜:T", title=None, axis=date_axis(data["날짜"])),
-            y=alt.Y("followers_count:Q", title=None, scale=alt.Scale(zero=False)),
-            tooltip=[
-                alt.Tooltip("날짜:T", format="%m월 %d일"),
-                alt.Tooltip("followers_count:Q", title="팔로워", format=","),
             ],
         )
         .properties(height=height)
@@ -155,19 +140,199 @@ def group_bars(groups: pd.DataFrame, value_title: str, is_rate: bool, fmt: str) 
     return alt.layer(bars, labels).properties(height=max(160, 34 * len(data) + 30))
 
 
-def growth_line(curve: pd.DataFrame, fmt: str) -> alt.Chart:
-    color = format_color(fmt)
-    return (
-        alt.Chart(curve)
-        .mark_line(color=color, strokeWidth=2, interpolate="monotone", point={"color": color})
+def _follower_domain(values: pd.Series) -> tuple[float, float, float]:
+    """팔로워 축의 (맨 아래, 눈금 시작, 맨 위). 아래쪽에 게시물 표시 두 줄을 놓을 자리를 둔다."""
+    low, high = float(values.min()), float(values.max())
+    start = 0.0 if low < high * 0.5 else low - (high - low or 1) * 0.1
+    span = (high - start) or 1
+    return start - span * 0.22, start, high + span * 0.12
+
+
+def follower_story(
+    daily: pd.DataFrame, posts: pd.DataFrame, highlights: list[Growth]
+) -> alt.LayerChart:
+    """팔로워 추이와 게시물을 올린 날. highlights는 게시 후 7일을 띠로 표시한다.
+
+    수집이 끊긴 구간은 선을 잇지 않고 '수집 기록 없음'으로 칠한다.
+    """
+    known = daily[["날짜", "followers_count"]].dropna(subset=["followers_count"]).copy()
+    known["날짜"] = pd.to_datetime(known["날짜"])
+    first, last = known["날짜"].iloc[0], known["날짜"].iloc[-1]
+    floor, start, top = _follower_domain(known["followers_count"])
+    x = alt.X(
+        "날짜:T",
+        title=None,
+        axis=month_axis(known["날짜"]),
+        scale=alt.Scale(domain=[str(first.date()), str((last + pd.Timedelta(days=2)).date())]),
+    )
+    y_scale = alt.Scale(domain=[floor, top], nice=False)
+    y_axis = alt.Axis(
+        tickCount=4, labelExpr=f"datum.value < {start} ? '' : format(datum.value, ',')"
+    )
+    y = alt.Y("followers_count:Q", title=None, scale=y_scale, axis=y_axis)
+    layers = []
+
+    gap_after = known["날짜"].shift(-1)
+    gaps = pd.DataFrame(
+        {"시작": known["날짜"] + pd.Timedelta(days=1), "끝": gap_after - pd.Timedelta(days=1)}
+    )[(gap_after - known["날짜"]).dt.days > GROWTH_BASE_MAX_GAP_DAYS]
+    bands = pd.DataFrame(
+        [
+            {
+                "시작": pd.Timestamp(item.published),
+                "끝": pd.Timestamp(item.published) + pd.Timedelta(days=COMPARE_DAY),
+            }
+            for item in highlights
+        ],
+        columns=["시작", "끝"],
+    )
+    # 공백에 마우스를 올렸을 때 가까운 날의 값 대신 기록이 없다고 알린다.
+    no_record = {"tooltip": alt.value("이 기간은 수집 기록이 없어요")}
+    for data, color, opacity, tip in (
+        (gaps, PALETTE.surface, 1, no_record),
+        (bands, REELS_COLOR, 0.18, {}),
+    ):
+        if len(data):
+            layers.append(
+                alt.Chart(data.assign(아래=start, 위=top))
+                .mark_rect(color=color, opacity=opacity)
+                .encode(
+                    **tip,
+                    x=alt.X("시작:T", title=None),
+                    x2="끝:T",
+                    y=alt.Y("아래:Q", title=None, scale=y_scale, axis=y_axis),
+                    y2="위:Q",
+                )
+            )
+    wide = gaps[(gaps["끝"] - gaps["시작"]).dt.days >= 14]
+    if len(wide):
+        middle = wide["시작"] + (wide["끝"] - wide["시작"]) / 2
+        layers.append(
+            alt.Chart(
+                pd.DataFrame({"날짜": middle, "y": (start + top) / 2, "글": "수집 기록 없음"})
+            )
+            .mark_text(color=INK_2, fontSize=12)
+            .encode(x=x, y=alt.Y("y:Q", scale=y_scale, axis=y_axis), text="글:N", **no_record)
+        )
+
+    layers.append(
+        alt.Chart(break_long_gaps(known))
+        .mark_line(color=PALETTE.primary, strokeWidth=2, invalid="break-paths-show-domains")
+        .encode(x=x, y=y)
+    )
+    # 선이 가늘어 마우스를 맞추기 어려워서, 하루마다 투명한 세로 띠로 값을 보여 준다.
+    layers.append(
+        alt.Chart(known)
+        .mark_rule(opacity=0, strokeWidth=8)
         .encode(
-            x=alt.X("게시후경과일:Q", title="게시 후 경과일", axis=alt.Axis(tickMinStep=1)),
-            y=alt.Y("조회수:Q", title="누적 조회수"),
+            x=x,
             tooltip=[
-                alt.Tooltip("게시후경과일:Q", title="경과일"),
-                alt.Tooltip("조회수:Q", format=","),
-                alt.Tooltip("도달:Q", format=","),
+                alt.Tooltip("날짜:T", format="%m월 %d일"),
+                alt.Tooltip("followers_count:Q", title="팔로워", format=","),
             ],
         )
-        .properties(height=280)
     )
+
+    counts = dict(zip(known["날짜"], known["followers_count"], strict=True))
+    notes = [
+        {
+            "날짜": pd.Timestamp(item.published),
+            "y": counts[pd.Timestamp(item.published) + pd.Timedelta(days=COMPARE_DAY)],
+            "글": f"{item.published:%-m/%-d}  +{item.followers:,}명",
+        }
+        for item in highlights
+    ]
+    end = pd.DataFrame([{"날짜": last, "y": counts[last], "글": f"{counts[last]:,.0f}명"}])
+    for data, dx, dy in ((pd.DataFrame(notes), -6, 0), (end, 0, -12)):
+        if len(data):
+            layers.append(
+                alt.Chart(data)
+                .mark_text(align="right", dx=dx, dy=dy, color=INK, fontSize=13, fontWeight=600)
+                .encode(x=x, y=alt.Y("y:Q", scale=y_scale, axis=y_axis), text="글:N")
+            )
+
+    marks = posts.dropna(subset=["게시시각"]).copy()
+    marks["날짜"] = marks["게시시각"].dt.normalize()
+    marks = marks[marks["날짜"] >= first]
+    if len(marks):
+        row = {REELS: start - (start - floor) * 0.38, FEED: start - (start - floor) * 0.8}
+        marks["y"] = marks["형식"].map(row)
+        layers.append(
+            alt.Chart(marks)
+            .mark_point(size=70, filled=True, opacity=1)
+            .encode(
+                x=x,
+                y=alt.Y("y:Q", scale=y_scale, axis=y_axis),
+                color=alt.Color(
+                    "형식:N",
+                    scale=FORMAT_SCALE,
+                    legend=alt.Legend(orient="top", title=None),
+                ),
+                shape=alt.Shape(
+                    "형식:N",
+                    scale=alt.Scale(domain=[REELS, FEED], range=["circle", "square"]),
+                    legend=alt.Legend(orient="top", title=None),
+                ),
+                tooltip=[
+                    alt.Tooltip("날짜:T", format="%m월 %d일", title="게시일"),
+                    alt.Tooltip("형식:N"),
+                    alt.Tooltip("콘텐츠명:N"),
+                ],
+            )
+        )
+    return alt.layer(*layers).properties(height=280)
+
+
+def growth_compare(lines: pd.DataFrame, media_id: str, fmt: str) -> alt.LayerChart:
+    """게시 후 14일까지 누적 조회수. 고른 게시물만 형식 색이고 나머지는 회색이다.
+
+    하루 넘게 빠진 자리는 구간이 나뉘어 선이 끊긴다. 점은 실제로 기록한 값이다.
+    """
+    x = alt.X(
+        "게시후경과일:Q",
+        title="게시 후",
+        scale=alt.Scale(domain=[0, GROWTH_DAYS], nice=False),
+        axis=alt.Axis(
+            values=[0, 3, COMPARE_DAY, GROWTH_DAYS],
+            labelExpr="datum.value == 0 ? '당일' : datum.value + '일'",
+            grid=False,
+        ),
+    )
+    y = alt.Y("조회수:Q", title="누적 조회수", axis=alt.Axis(tickCount=4, format=",d"))
+    tooltip = [
+        alt.Tooltip("콘텐츠명:N"),
+        alt.Tooltip("게시후경과일:Q", title="경과일"),
+        alt.Tooltip("조회수:Q", format=","),
+    ]
+    mine = lines["media_id"] == media_id
+    layers = []
+    for data, color, width, size in (
+        (lines[~mine], INK_3, 1.5, 18),
+        (lines[mine], format_color(fmt), 3, 50),
+    ):
+        if data.empty:
+            continue
+        base = alt.Chart(data).encode(x=x, y=y, detail=["media_id:N", "구간:N"])
+        layers.append(base.mark_line(color=color, strokeWidth=width))
+        layers.append(base.mark_circle(color=color, size=size, opacity=1).encode(tooltip=tooltip))
+    if mine.any():
+        label = lines[mine].tail(1).copy()
+        label["글"] = label["조회수"].map(lambda v: f"{v:,.0f}회")
+        day, views = label["게시후경과일"].iloc[0], label["조회수"].iloc[0]
+        near_end = day > GROWTH_DAYS / 2
+        # 바로 위에 다른 선이 지나가면 글자를 아래에 적는다. 바닥에 가까우면 축 글자와 겹쳐 위에 둔다.
+        room = lines["조회수"].max() * 0.15
+        above = lines.loc[~mine & (lines["게시후경과일"] == day), "조회수"] - views
+        below = views > room and above.between(0, room).any()
+        text = {
+            "align": "right" if near_end else "left",
+            "dx": 0 if near_end else 8,
+            "dy": 16 if below else -14,
+            "fontSize": 13,
+            "fontWeight": 600,
+        }
+        base = alt.Chart(label).encode(x=x, y=y, text="글:N")
+        # 흰 테두리를 먼저 그려, 다른 선 위에 놓여도 글자가 읽히게 한다
+        layers.append(base.mark_text(**text, color="white", stroke="white", strokeWidth=5))
+        layers.append(base.mark_text(**text, color=INK))
+    return alt.layer(*layers).properties(height=280)

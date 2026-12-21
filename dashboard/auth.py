@@ -29,6 +29,10 @@ class Access:
     reason: str = ""
 
 
+class AccessDenied(Exception):
+    """저장하려는 지금은 볼 수 있는 사람이 아니다."""
+
+
 def _normalize(email: object) -> str:
     return email.strip().lower() if isinstance(email, str) else ""
 
@@ -81,15 +85,29 @@ def decide(
     return Access(OPEN, email=email)
 
 
-def require_access(secrets: Mapping, *, has_data: bool) -> str:
-    """통과한 사람의 이메일을 돌려준다. 통과하지 못하면 여기서 화면을 끝낸다."""
-    access = decide(
+def _current_access(secrets: Mapping, *, has_data: bool) -> Access:
+    return decide(
         secrets,
         st.user.to_dict(),
         has_data=has_data,
         local=is_local(os.environ, st.get_option("server.address")),
         header_identity=bool(st.get_option("server.trustedUserHeaders")),
     )
+
+
+def recheck_access(secrets: Mapping) -> None:
+    """시트에 쓰기 직전에 부른다. 통과하지 못하면 AccessDenied를 던진다.
+
+    버튼 콜백은 앱 스크립트보다 먼저 돈다. require_access만 믿으면 편집하는 동안 허용
+    목록에서 빠지거나 로그아웃한 사람도 한 번은 저장할 수 있다.
+    """
+    if _current_access(secrets, has_data=True).state != OPEN:
+        raise AccessDenied
+
+
+def require_access(secrets: Mapping, *, has_data: bool) -> str:
+    """통과한 사람의 이메일을 돌려준다. 통과하지 못하면 여기서 화면을 끝낸다."""
+    access = _current_access(secrets, has_data=has_data)
     if access.state == OPEN:
         return access.email
 

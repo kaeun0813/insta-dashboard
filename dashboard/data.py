@@ -256,6 +256,27 @@ def prepare_account_daily(rows: list[dict]) -> pd.DataFrame:
     return daily.reset_index()[columns]
 
 
+def last_collected(posts: pd.DataFrame, account_rows: list[dict]) -> pd.Timestamp | None:
+    """수집기가 마지막으로 돈 시각(KST, 시간대 표시 없음). 기록이 없으면 None.
+
+    게시물 행은 게시 후 30일 안인 게시물만 갱신되므로, 그런 게시물이 없는 동안에는
+    게시물 행만 보면 값이 멈춘다. 수집마다 한 행씩 쌓이는 계정 기록의 시각도 함께 본다.
+    """
+    times = [posts["마지막수집시각"]] if "마지막수집시각" in posts else []
+    account = pd.DataFrame(account_rows)
+    if "collected_at" in account:
+        times.append(account["collected_at"])
+    if not times:
+        return None
+    when = pd.to_datetime(
+        pd.concat(times, ignore_index=True).astype(str),
+        utc=True,
+        errors="coerce",
+        format="ISO8601",
+    ).max()
+    return None if pd.isna(when) else when.tz_convert(KST_ZONE).tz_localize(None)
+
+
 # ── 필터 ────────────────────────────────────────────────────────────
 
 

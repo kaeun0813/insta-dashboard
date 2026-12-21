@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
@@ -64,15 +63,12 @@ except Exception as error:  # 연결 정보 내용은 화면에 내보내지 않
 # 태그는 원본(content_tags)의 지금 값으로 덮어써, 고친 태그가 다음 수집 전에도 보이게 한다.
 posts = D.prepare_posts(D.merge_tags(rows["dashboard_dataset"], rows.get("content_tags", [])))
 history = D.prepare_history(rows["dashboard_history_dataset"])
-collected = pd.to_datetime(
-    posts["마지막수집시각"], utc=True, errors="coerce", format="ISO8601"
-).max()
 ctx = views.Context(
     posts=posts,
     history=history,
     daily=D.prepare_account_daily(rows["account_insight_snapshots"]),
     now=now,
-    collected=None if pd.isna(collected) else collected.tz_convert(D.KST_ZONE).tz_localize(None),
+    collected=D.last_collected(posts, rows["account_insight_snapshots"]),
     save=None if conn is None else save_tags,
     reload=load_rows.clear,
     records=R.records(posts, history, now),

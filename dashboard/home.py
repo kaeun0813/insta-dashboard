@@ -26,6 +26,7 @@ from dashboard.views import (
     plain,
     scroll_to_row,
     short_name,
+    thumbnail_html,
 )
 
 METRIC_TABS = {
@@ -295,10 +296,13 @@ def _post_row(ctx: Context, post: pd.Series, metric: str, basis: str) -> None:
         key=f"row_{media_id}", horizontal=True, wrap=False, vertical_alignment="center"
     ):
         rank = st.container(width=24)
+        thumb = st.container(width=48, key=f"thumb_{media_id}")
         body = st.container(width="stretch", gap="xxsmall")
         value = st.container(width=175, gap="xxsmall")
         if measured:
             rank.markdown(f"**{post['순위']}**")
+        with thumb:
+            st.html(thumbnail_html(post["썸네일URL"], "thumb-row"))
         with body:
             if st.button(plain(short_name(post)), key=f"open_{media_id}", type="tertiary"):
                 open_post(ctx, media_id, basis, metric)

@@ -12,7 +12,8 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
 
@@ -47,6 +48,7 @@ POST_TEXT = (
     *TAG_COLUMNS,
     "마지막수집시각",
     "게시물URL",
+    "썸네일URL",
 )
 POST_NUMBERS = (
     "조회수",
@@ -195,6 +197,26 @@ def prepare_posts(rows: list[dict]) -> pd.DataFrame:
     _numbers(df, POST_NUMBERS)
     df = df.sort_values("게시시각", ascending=False, na_position="last")
     return df.reset_index(drop=True)
+
+
+def usable_thumbnail(url, now: datetime | None = None) -> str:
+    """화면에 띄울 수 있는 썸네일 주소. 비었거나 만료됐으면 빈 문자열.
+
+    Instagram 이미지 주소는 받은 지 4~5일 뒤 만료되고 403을 돌려줘, 그대로 띄우면 깨진
+    그림이 보인다. 만료 시각은 주소의 oe 값(16진수 유닉스 시각)에 들어 있다. oe가 없거나
+    읽을 수 없으면 만료를 알 수 없으니 띄운다. https 주소만 쓴다.
+    """
+    text = "" if url is None or pd.isna(url) else str(url).strip()
+    if not text.startswith("https://"):
+        return ""
+    oe = parse_qs(urlparse(text).query).get("oe")
+    if not oe:
+        return text
+    try:
+        expires = datetime.fromtimestamp(int(oe[0], 16), UTC)
+    except (ValueError, OverflowError, OSError):
+        return text
+    return text if expires > (now or datetime.now(UTC)) else ""
 
 
 def prepare_history(rows: list[dict]) -> pd.DataFrame:

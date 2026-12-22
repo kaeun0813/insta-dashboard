@@ -20,6 +20,7 @@ from dashboard.views import (
     save_error,
     save_message,
     short_name,
+    thumbnail_html,
 )
 
 SAVED = "tag_saved"  # 마지막 저장 결과 (media_id, 종류, 문구)
@@ -57,14 +58,23 @@ def post_detail(ctx: Context) -> None:
     post = posts.loc[media_id]
     fmt = post["형식"]
 
-    st.title(plain(short_name(post)))
-    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        st.badge(fmt, color="orange" if fmt == D.REELS else "primary")
-        st.caption(f"{post['게시시각']:%Y.%m.%d} 게시", width="content")
-        if post["협찬여부"] == "협찬":
-            st.badge("협찬", color="gray")
-        if post["게시물URL"]:
-            st.link_button("인스타그램에서 보기", post["게시물URL"], icon=":material/open_in_new:")
+    # 썸네일을 띄울 수 없으면(만료·없음) 빈 칸 없이 제목만 둔다.
+    has_thumb = bool(D.usable_thumbnail(post["썸네일URL"]))
+    with st.container(horizontal=True, vertical_alignment="center", gap="medium", wrap=False):
+        if has_thumb:
+            with st.container(width="content"):
+                st.html(thumbnail_html(post["썸네일URL"], "thumb-detail"))
+        with st.container(gap="small"):
+            st.title(plain(short_name(post)))
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                st.badge(fmt, color="orange" if fmt == D.REELS else "primary")
+                st.caption(f"{post['게시시각']:%Y.%m.%d} 게시", width="content")
+                if post["협찬여부"] == "협찬":
+                    st.badge("협찬", color="gray")
+                if post["게시물URL"]:
+                    st.link_button(
+                        "인스타그램에서 보기", post["게시물URL"], icon=":material/open_in_new:"
+                    )
 
     _performance(ctx, post)
     _tag_form(ctx, post)

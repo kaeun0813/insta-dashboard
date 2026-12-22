@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -47,8 +48,16 @@ button[kind="tertiary"] p {{ text-decoration: underline; text-underline-offset: 
 [class*="st-key-focus_"] {{
   border-color: {PALETTE.primary}; box-shadow: 0 0 0 1px {PALETTE.primary};
 }}
+/* 썸네일. 목록은 정사각형으로 잘라 줄 높이를 맞추고, 상세는 세로 비율을 살린다 */
+.thumb-row, .thumb-detail {{ display: block; object-fit: cover; }}
+.thumb-row {{ width: 48px; height: 48px; border-radius: 6px; }}
+.thumb-detail {{ width: 96px; height: auto; max-height: 170px; border-radius: 8px; }}
+.thumb-empty {{ background: {PALETTE.surface}; border: 1px solid {PALETTE.border}; }}
 @media (max-width: 640px) {{
   [class*="st-key-row_"] > div:last-child {{ width: 112px !important; flex-basis: 112px; }}
+  /* 휴대폰에서는 목록 썸네일을 숨긴다. 넣으면 제목 칸이 70px 남짓으로 줄어 한 줄에 몇 글자만 남는다 */
+  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-thumb_"]) {{ display: none; }}
+  .thumb-detail {{ width: 72px; max-height: 128px; }}
   [class*="st-key-cards_"] [data-testid="stColumn"] {{
     min-width: calc(50% - 1rem); flex: 1 1 calc(50% - 1rem);
   }}
@@ -93,6 +102,17 @@ def metric_card(column, label: str, value: str, **kwargs) -> None:
 def plain(text: str) -> str:
     """게시물 이름의 기호가 마크다운(굵게·링크·색)으로 바뀌지 않게 한다."""
     return re.sub(r"([\\`*_{}\[\]()#+!|~$:<>-])", r"\\\1", str(text))
+
+
+def thumbnail_html(url, css_class: str) -> str:
+    """썸네일 <img>. 주소가 비었거나 만료됐으면 같은 크기의 빈 칸을 돌려준다.
+
+    이미지가 하나에 수백 KB라 화면에 보일 때만 불러온다(loading=lazy).
+    """
+    url = D.usable_thumbnail(url)
+    if not url:
+        return f'<div class="{css_class} thumb-empty"></div>'
+    return f'<img class="{css_class}" src="{html.escape(url, quote=True)}" alt="" loading="lazy">'
 
 
 def short_name(post: pd.Series) -> str:
@@ -303,14 +323,26 @@ def tag_editor(ctx: Context) -> None:
             "저장할 때 덮어쓰지 않고 알려 드려요. 최신 값을 보려면 '편집 취소'를 누르세요."
         )
 
+    # 썸네일은 보기만 하는 칸이라 기준 값(base)에 넣지 않는다. 그래서 충돌 검사와 무관하다.
+    # 자료형은 문자열로 못 박는다. Streamlit은 키가 있는 편집 표를 열 자료형으로 알아봐서,
+    # 주소가 모두 비었을 때(null 형)와 하나라도 있을 때(문자열 형)가 다르면 다른 표로 보고
+    # 저장 전 편집을 지운다. 주소가 만료되거나 수집으로 새로 들어올 때 그렇게 된다.
+    urls = ctx.posts.set_index("media_id")["썸네일URL"]
+    thumbs = pd.Series(
+        [D.usable_thumbnail(urls.get(media_id)) or None for media_id in base.index],
+        index=base.index,
+        dtype="string",
+    )
     edited = st.data_editor(
-        base,
+        base.assign(썸네일=thumbs),
         key=editor_key,
         hide_index=True,
         width="stretch",
-        disabled=["게시시각", "형식", "콘텐츠명"],
-        column_order=["게시시각", "형식", "콘텐츠명", *D.EDITABLE_TAGS],
+        row_height=48,
+        disabled=["썸네일", "게시시각", "형식", "콘텐츠명"],
+        column_order=["썸네일", "게시시각", "형식", "콘텐츠명", *D.EDITABLE_TAGS],
         column_config={
+            "썸네일": st.column_config.ImageColumn("", width=48),
             "게시시각": st.column_config.DatetimeColumn("게시일", format="MM/DD", width="small"),
             "형식": st.column_config.TextColumn("형식", width="small"),
             "콘텐츠명": st.column_config.TextColumn("콘텐츠명", width="medium"),
